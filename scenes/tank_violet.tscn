@@ -1,0 +1,173 @@
+[gd_scene load_steps=27 format=3]
+
+[ext_resource type="Script" path="res://scripts/tank.gd" id="e1"]
+[ext_resource type="Texture2D" path="res://assets/barrel_violet.png" id="e2"]
+[ext_resource type="Texture2D" path="res://assets/muzzle_flash.png" id="e3"]
+[ext_resource type="Texture2D" path="res://assets/idle_violet_0.png" id="e4"]
+[ext_resource type="Texture2D" path="res://assets/idle_violet_1.png" id="e5"]
+[ext_resource type="Texture2D" path="res://assets/idle_violet_2.png" id="e6"]
+[ext_resource type="Texture2D" path="res://assets/idle_violet_3.png" id="e7"]
+[ext_resource type="Texture2D" path="res://assets/walk_violet_0.png" id="e8"]
+[ext_resource type="Texture2D" path="res://assets/walk_violet_1.png" id="e9"]
+[ext_resource type="Texture2D" path="res://assets/walk_violet_2.png" id="e10"]
+[ext_resource type="Texture2D" path="res://assets/walk_violet_3.png" id="e11"]
+[ext_resource type="Texture2D" path="res://assets/walk_violet_4.png" id="e12"]
+[ext_resource type="Texture2D" path="res://assets/walk_violet_5.png" id="e13"]
+[ext_resource type="Texture2D" path="res://assets/walk_violet_6.png" id="e14"]
+[ext_resource type="Texture2D" path="res://assets/walk_violet_7.png" id="e15"]
+[ext_resource type="Texture2D" path="res://assets/shoot_violet_0.png" id="e16"]
+[ext_resource type="Texture2D" path="res://assets/shoot_violet_1.png" id="e17"]
+[ext_resource type="Texture2D" path="res://assets/shoot_violet_2.png" id="e18"]
+[ext_resource type="Texture2D" path="res://assets/shoot_violet_3.png" id="e19"]
+[ext_resource type="Texture2D" path="res://assets/shoot_violet_4.png" id="e20"]
+[ext_resource type="Texture2D" path="res://assets/hit_violet_0.png" id="e21"]
+[ext_resource type="Texture2D" path="res://assets/hit_violet_1.png" id="e22"]
+[ext_resource type="Texture2D" path="res://assets/hit_violet_2.png" id="e23"]
+[ext_resource type="Texture2D" path="res://assets/hit_violet_3.png" id="e24"]
+
+[sub_resource type="SpriteFrames" id="SpriteFrames_violet"]
+animations = [
+{
+"frames": [
+{
+"duration": 1.0,
+"texture": ExtResource("e4")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e5")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e6")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e7")
+}
+],
+"loop": 1,
+"name": &"idle",
+"speed": 4.0
+},
+{
+"frames": [
+{
+"duration": 1.0,
+"texture": ExtResource("e8")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e9")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e10")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e11")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e12")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e13")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e14")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e15")
+}
+],
+"loop": 1,
+"name": &"walk",
+"speed": 12.0
+},
+{
+"frames": [
+{
+"duration": 1.0,
+"texture": ExtResource("e16")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e17")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e18")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e19")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e20")
+}
+],
+"loop": 0,
+"name": &"shoot",
+"speed": 16.0
+},
+{
+"frames": [
+{
+"duration": 1.0,
+"texture": ExtResource("e21")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e22")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e23")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("e24")
+}
+],
+"loop": 0,
+"name": &"hit",
+"speed": 16.0
+}
+]
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_hull"]
+size = Vector2(72, 39)
+
+[node name="TankViolet" type="CharacterBody2D"]
+script = ExtResource("e1")
+display_name = "Violet Titan"
+team = 0
+max_hp = 120.0
+facing = 1
+angle_deg = 0.0
+hull_w = 72.0
+hull_h = 39.0
+pivot_off = Vector2(8.5, -10)
+barrel_len = 34.0
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="."]
+shape = SubResource("RectangleShape2D_hull")
+
+[node name="Barrel" type="Sprite2D" parent="."]
+texture = ExtResource("e2")
+centered = false
+
+[node name="Body" type="AnimatedSprite2D" parent="."]
+sprite_frames = SubResource("SpriteFrames_violet")
+animation = &"idle"
+autoplay = "idle"
+
+[node name="MuzzleFlash" type="Sprite2D" parent="."]
+texture = ExtResource("e3")
+visible = false

@@ -1,0 +1,142 @@
+[gd_scene format=3 uid="uid://b13pja5ckg61f"]
+
+[ext_resource type="Script" uid="uid://c83q4d1krm0eq" path="res://scripts/tank.gd" id="e1"]
+[ext_resource type="Texture2D" uid="uid://jomtxiu7dxeq" path="res://assets/barrel_enemy3.png" id="e2"]
+[ext_resource type="Texture2D" uid="uid://ddo4aqdghr3ka" path="res://assets/muzzle_flash.png" id="e3"]
+[ext_resource type="Texture2D" uid="uid://dfou16170jxh3" path="res://assets/idle_enemy3_0.png" id="e4"]
+[ext_resource type="Texture2D" uid="uid://dlcq6fssrvjd2" path="res://assets/idle_enemy3_1.png" id="e5"]
+[ext_resource type="Texture2D" uid="uid://dgnh0rtmwfana" path="res://assets/idle_enemy3_2.png" id="e6"]
+[ext_resource type="Texture2D" uid="uid://bx7gm8rny7tmu" path="res://assets/idle_enemy3_3.png" id="e7"]
+[ext_resource type="Texture2D" uid="uid://boflxmg5ik2ox" path="res://assets/walk_enemy3_0.png" id="e8"]
+[ext_resource type="Texture2D" uid="uid://k5ebu34wmc2e" path="res://assets/walk_enemy3_1.png" id="e9"]
+[ext_resource type="Texture2D" uid="uid://6l4h57lpkjmy" path="res://assets/walk_enemy3_2.png" id="e10"]
+[ext_resource type="Texture2D" uid="uid://dmi0eyfvnwutx" path="res://assets/walk_enemy3_3.png" id="e11"]
+[ext_resource type="Texture2D" uid="uid://dkytulnr610ll" path="res://assets/walk_enemy3_4.png" id="e12"]
+[ext_resource type="Texture2D" uid="uid://dpuub67r4hxtw" path="res://assets/walk_enemy3_5.png" id="e13"]
+[ext_resource type="Texture2D" uid="uid://cf6kacuy05khs" path="res://assets/walk_enemy3_6.png" id="e14"]
+[ext_resource type="Texture2D" uid="uid://dhbn3n8vl08sm" path="res://assets/walk_enemy3_7.png" id="e15"]
+[ext_resource type="Texture2D" uid="uid://byfyn6kajr3q6" path="res://assets/shoot_enemy3_0.png" id="e16"]
+[ext_resource type="Texture2D" uid="uid://bmtklyrhmcot6" path="res://assets/shoot_enemy3_1.png" id="e17"]
+[ext_resource type="Texture2D" uid="uid://cm8xpgxbxksn8" path="res://assets/shoot_enemy3_2.png" id="e18"]
+[ext_resource type="Texture2D" uid="uid://cjc0mo6djab2d" path="res://assets/shoot_enemy3_3.png" id="e19"]
+[ext_resource type="Texture2D" uid="uid://b0oxs2klodh4m" path="res://assets/shoot_enemy3_4.png" id="e20"]
+[ext_resource type="Texture2D" uid="uid://b7e66lkpth56v" path="res://assets/hit_enemy3_0.png" id="e21"]
+[ext_resource type="Texture2D" uid="uid://dcftnaqpecpou" path="res://assets/hit_enemy3_1.png" id="e22"]
+[ext_resource type="Texture2D" uid="uid://ce3med5w7bjv7" path="res://assets/hit_enemy3_2.png" id="e23"]
+[ext_resource type="Texture2D" uid="uid://cxynnwseu7m76" path="res://assets/hit_enemy3_3.png" id="e24"]
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_hull"]
+size = Vector2(72, 55)
+
+[sub_resource type="SpriteFrames" id="SpriteFrames_enemy3"]
+animations = [{
+"frames": [{
+"duration": 1.0,
+"texture": ExtResource("e21")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e22")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e23")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e24")
+}],
+"loop": 0,
+"name": &"hit",
+"speed": 16.0
+}, {
+"frames": [{
+"duration": 1.0,
+"texture": ExtResource("e4")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e5")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e6")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e7")
+}],
+"loop": 1,
+"name": &"idle",
+"speed": 4.0
+}, {
+"frames": [{
+"duration": 1.0,
+"texture": ExtResource("e16")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e17")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e18")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e19")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e20")
+}],
+"loop": 0,
+"name": &"shoot",
+"speed": 16.0
+}, {
+"frames": [{
+"duration": 1.0,
+"texture": ExtResource("e8")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e9")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e10")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e11")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e12")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e13")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e14")
+}, {
+"duration": 1.0,
+"texture": ExtResource("e15")
+}],
+"loop": 1,
+"name": &"walk",
+"speed": 12.0
+}]
+
+[node name="TankFoe3" type="CharacterBody2D" unique_id=1994033655]
+script = ExtResource("e1")
+display_name = "Challenger"
+team = 1
+max_hp = 80.0
+facing = -1
+angle_deg = 0.0
+hull_h = 55.0
+pivot_off = Vector2(11.5, -8.31)
+barrel_len = 33.0
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="." unique_id=86957255]
+shape = SubResource("RectangleShape2D_hull")
+
+[node name="Barrel" type="Sprite2D" parent="." unique_id=35910631]
+texture = ExtResource("e2")
+centered = false
+
+[node name="Body" type="AnimatedSprite2D" parent="." unique_id=957560955]
+sprite_frames = SubResource("SpriteFrames_enemy3")
+animation = &"idle"
+autoplay = "idle"
+
+[node name="MuzzleFlash" type="Sprite2D" parent="." unique_id=862799247]
+visible = false
+texture = ExtResource("e3")

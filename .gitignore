@@ -1,0 +1,20 @@
+# Godot 4 generated cache
+.godot/
+
+# build artifacts
+*.apk
+*.aab
+*.exe
+*.pck
+*.zip
+*.tmp
+
+# exports output (APK/EXE are rebuilt from source, never committed)
+export/
+build/
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
