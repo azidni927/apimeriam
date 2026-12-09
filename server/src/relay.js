@@ -1,6 +1,59 @@
 import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import crypto from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.resolve(__dirname, "../public");
+const GAME_ASSETS_DIR = path.resolve(__dirname, "../../assets");
+
+const ALLOWED_GAME_ASSETS = new Set([
+  "app_icon.png",
+  "logo_uin.png",
+  "title_logo.png",
+  "menu_bg_main.png",
+  "preview_tank_player.png",
+  "preview_tank_enemy.png",
+  "preview_tank_enemy2.png",
+  "preview_tank_enemy3.png",
+  "preview_tank_bronze.png",
+  "preview_tank_violet.png",
+  "preview_tank_teal.png",
+  "maps/map_valley.png",
+  "maps/map_ruins.png",
+  "maps/map_night.png",
+  "maps/map_rural.png",
+  "maps/map_sunset.png",
+]);
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".woff2": "font/woff2",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+};
+
+function serveStaticFile(res, filePath, cacheControl) {
+  fs.readFile(filePath, (err, data) => {
+    if (err) {
+      res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ error: "Not found" }));
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+      "Cache-Control": cacheControl,
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.end(data);
+  });
+}
 
 // Same Crockford base32 alphabet used by OnlineLobby in Godot (no I/L/O/U).
 export const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -387,36 +440,32 @@ export function createRelayServer(options = {}) {
       return;
     }
 
-    if (req.method === "GET" && url.pathname === "/") {
-      const active = listRooms();
-      res.writeHead(200, {
-        "Content-Type": "text/html; charset=utf-8",
-        "Cache-Control": "no-store",
-      });
-      res.end(`<!doctype html>
-<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Meriam Api — Relay Server</title>
-<style>
-  body{margin:0;background:#0c1122;color:#e6edf7;font-family:system-ui,-apple-system,sans-serif;display:grid;place-items:center;min-height:100vh}
-  .card{background:#131b34;border:1px solid #2b3b66;border-radius:14px;padding:28px 32px;max-width:460px;width:90%;box-shadow:0 16px 40px rgba(0,0,0,.4)}
-  h1{margin:0 0 8px;color:#ffd95a;font-size:24px;letter-spacing:.5px}
-  p{margin:6px 0;color:#9eb0d1;font-size:14px;line-height:1.5}
-  .stat{display:flex;gap:12px;margin:18px 0}
-  .box{flex:1;background:#0c1122;border:1px solid #253358;border-radius:10px;padding:12px;text-align:center}
-  .num{font-size:26px;font-weight:700;color:#fff}
-  .lbl{font-size:12px;color:#7f93ba;margin-top:2px}
-  code{background:#0c1122;padding:2px 6px;border-radius:5px;color:#ffd95a}
-</style></head><body>
-<div class="card">
-  <h1>MERIAM API — ONLINE RELAY</h1>
-  <p>Server multiplayer aktif dan siap menerima koneksi dari klien Godot (Android &amp; Windows).</p>
-  <div class="stat">
-    <div class="box"><div class="num">${active.length}</div><div class="lbl">Room Aktif</div></div>
-    <div class="box"><div class="num">${wss.clients.size}</div><div class="lbl">Pemain Online</div></div>
-  </div>
-  <p>WebSocket: <code>/ws</code> &middot; Room List: <code>/api/rooms</code> &middot; Health: <code>/health</code></p>
-</div></body></html>`);
+    if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
+      serveStaticFile(res, path.join(PUBLIC_DIR, "index.html"), "public, max-age=120");
       return;
+    }
+
+    if (req.method === "GET" && url.pathname.startsWith("/game-assets/")) {
+      const rel = url.pathname.slice("/game-assets/".length);
+      if (ALLOWED_GAME_ASSETS.has(rel)) {
+        const target = path.resolve(GAME_ASSETS_DIR, rel);
+        if (target.startsWith(GAME_ASSETS_DIR + path.sep)) {
+          serveStaticFile(res, target, "public, max-age=86400");
+          return;
+        }
+      }
+    }
+
+    if (req.method === "GET" && (url.pathname === "/styles.css" || url.pathname === "/app.js" || url.pathname.startsWith("/fonts/"))) {
+      const rel = url.pathname.replace(/^\/+/, "");
+      const target = path.resolve(PUBLIC_DIR, rel);
+      if (target.startsWith(PUBLIC_DIR + path.sep)) {
+        const cache = url.pathname.endsWith(".woff2")
+          ? "public, max-age=31536000, immutable"
+          : "public, max-age=300";
+        serveStaticFile(res, target, cache);
+        return;
+      }
     }
 
     res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });

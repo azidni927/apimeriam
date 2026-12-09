@@ -174,3 +174,32 @@ test("full room lifecycle, metadata sync, binary routing, and host teardown", as
     await relay.close();
   }
 });
+
+test("serves official portal, self-hosted fonts, and allowlisted game assets safely", async () => {
+  const relay = createRelayServer({ heartbeatMs: 0 });
+  await new Promise((res) => relay.server.listen(0, "127.0.0.1", res));
+  const { port } = relay.server.address();
+  const baseHttp = `http://127.0.0.1:${port}`;
+  try {
+    const home = await fetch(`${baseHttp}/`);
+    assert.equal(home.status, 200);
+    const html = await home.text();
+    assert.match(html, /Meriam Api/);
+    assert.match(html, /Arifian Ilham Nur R/);
+
+    const css = await fetch(`${baseHttp}/styles.css`);
+    assert.equal(css.status, 200);
+    const js = await fetch(`${baseHttp}/app.js`);
+    assert.equal(js.status, 200);
+    const fonts = await fetch(`${baseHttp}/fonts/fonts.css`);
+    assert.equal(fonts.status, 200);
+    const uin = await fetch(`${baseHttp}/game-assets/logo_uin.png`);
+    assert.equal(uin.status, 200);
+
+    // Path traversal or non-allowlisted asset must be rejected with 404
+    const blocked = await fetch(`${baseHttp}/game-assets/../project.godot`);
+    assert.equal(blocked.status, 404);
+  } finally {
+    await relay.close();
+  }
+});

@@ -1,0 +1,33 @@
+{
+  "name": "Meriam Api Foundry Broadsheet",
+  "version": "1.0.0",
+  "colors": {
+    "iron-950": "#111418",
+    "iron-900": "#16191D",
+    "iron-850": "#1D2127",
+    "iron-800": "#252B33",
+    "iron-border": "#343C47",
+    "iron-ink": "#F4EFE6",
+    "iron-muted": "#B6BFC9",
+    "ivory-100": "#F2ECE1",
+    "ivory-150": "#EBE3D3",
+    "ivory-200": "#E3D9C4",
+    "ivory-border": "#C4B89E",
+    "ivory-ink": "#171A1E",
+    "ivory-muted": "#464E58",
+    "amber": "#E69F2A",
+    "amber-ink": "#14171A",
+    "vermilion": "#C84630",
+    "vermilion-ink": "#9E2C1B",
+    "signal-green": "#38A86C"
+  },
+  "typography": {
+    "display": "Barlow Condensed",
+    "body": "Archivo",
+    "mono": "JetBrains Mono"
+  },
+  "radii": {
+    "sm": "4px",
+    "md": "8px"
+  }
+}
