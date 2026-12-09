@@ -368,6 +368,9 @@ func _room_create(opts: Dictionary = {}) -> void:
 	my_seat = 0
 	_reset_draft()
 	lobby.create_room(opts)
+	if lobby.state == OnlineLobby.St.HOSTING and lobby.code.is_empty():
+		menu.show_room("...", false, true, lobby.room_pin, lobby.room_type)
+		menu.set_room_status("Connecting to server...")
 
 
 ## Only the three offered sizes are valid; anything else falls back to the smallest.

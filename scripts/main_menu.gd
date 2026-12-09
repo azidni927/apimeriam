@@ -655,7 +655,7 @@ func _build_online_screen() -> void:
 	code.name = "CodeInput"
 	code.position = Vector2(197, 86)
 	code.size = Vector2(673, 50)
-	code.placeholder_text = "Masukkan kode room  ·  XXXX-XXXX-XXX"
+	code.placeholder_text = "Masukkan kode room  ·  XXX-XXX"
 	code.max_length = 13  # XXXX-XXXX-XXX
 	code.add_theme_font_size_override("font_size", 17)
 	code.add_theme_color_override("font_placeholder_color", Color(0.45, 0.50, 0.62))

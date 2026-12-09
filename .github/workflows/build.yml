@@ -1,0 +1,150 @@
+name: Build Meriam Api (Android & Windows)
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GODOT_VERSION: "4.7.2"
+  GODOT_RELEASE_TAG: "4.7.2-stable"
+  GODOT_TEMPLATES_DIR: "4.7.2.stable"
+
+jobs:
+  relay-test:
+    name: Test Online Relay Server
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies and run tests
+        run: |
+          npm install
+          npm test
+
+  build:
+    name: Export Android APK & Windows EXE
+    runs-on: ubuntu-latest
+    needs: relay-test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17 (for Android APK signing)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Cache Godot binary and export templates
+        id: cache-godot
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/godot-ci
+            ~/.local/share/godot/export_templates/${{ env.GODOT_TEMPLATES_DIR }}
+          key: godot-${{ env.GODOT_RELEASE_TAG }}-linux-x86_64
+
+      - name: Download Godot ${{ env.GODOT_RELEASE_TAG }} and export templates
+        if: steps.cache-godot.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/godot-ci ~/.local/share/godot/export_templates/${{ env.GODOT_TEMPLATES_DIR }}
+
+          echo "Downloading Godot Linux binary..."
+          curl -fSL -o /tmp/godot.zip \
+            "https://github.com/godotengine/godot-builds/releases/download/${{ env.GODOT_RELEASE_TAG }}/Godot_v${{ env.GODOT_RELEASE_TAG }}_linux.x86_64.zip"
+          unzip -o /tmp/godot.zip -d ~/.cache/godot-ci
+          mv ~/.cache/godot-ci/Godot_v${{ env.GODOT_RELEASE_TAG }}_linux.x86_64 ~/.cache/godot-ci/godot
+          chmod +x ~/.cache/godot-ci/godot
+          rm -f /tmp/godot.zip
+
+          echo "Downloading Godot export templates..."
+          curl -fSL -o /tmp/templates.tpz \
+            "https://github.com/godotengine/godot-builds/releases/download/${{ env.GODOT_RELEASE_TAG }}/Godot_v${{ env.GODOT_RELEASE_TAG }}_export_templates.tpz"
+          unzip -o /tmp/templates.tpz -d /tmp/godot_tpl
+          mv /tmp/godot_tpl/templates/* ~/.local/share/godot/export_templates/${{ env.GODOT_TEMPLATES_DIR }}/
+          rm -rf /tmp/templates.tpz /tmp/godot_tpl
+
+      - name: Configure Godot Android SDK and keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_USER: ${{ secrets.ANDROID_KEYSTORE_USER }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          mkdir -p ~/.android ~/.config/godot build/android build/windows
+
+          keytool -genkey -v \
+            -keystore ~/.android/debug.keystore \
+            -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android \
+            -dname "CN=MeriamApi,O=Android,C=ID"
+
+          SDK_PATH="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "JAVA_HOME=$JAVA_HOME"
+          echo "ANDROID_SDK=$SDK_PATH"
+
+          printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/java_sdk_path = "%s"\nexport/android/android_sdk_path = "%s"\nexport/android/debug_keystore = "%s"\nexport/android/debug_keystore_user = "androiddebugkey"\nexport/android/debug_keystore_pass = "android"\n' \
+            "$JAVA_HOME" "$SDK_PATH" "$HOME/.android/debug.keystore" \
+            > ~/.config/godot/editor_settings-4.7.tres
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_USER" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "Using repository release keystore from secrets."
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > ~/.android/release.keystore
+            python3 -c 'import os; p="export_presets.cfg"; s=open(p,encoding="utf-8").read(); ks=os.path.expanduser("~/.android/release.keystore"); extra="\nkeystore/release=\"{}\"\nkeystore/release_user=\"{}\"\nkeystore/release_password=\"{}\"\n".format(ks, os.environ["ANDROID_KEYSTORE_USER"], os.environ["ANDROID_KEYSTORE_PASSWORD"]); open(p,"w",encoding="utf-8").write(s.replace("[preset.0.options]\n","[preset.0.options]\n"+extra,1))'
+            echo "ANDROID_EXPORT_FLAG=--export-release" >> "$GITHUB_ENV"
+          else
+            echo "No release keystore secrets configured; exporting debug-signed APK."
+            echo "ANDROID_EXPORT_FLAG=--export-debug" >> "$GITHUB_ENV"
+          fi
+
+      - name: Import Godot project assets
+        run: |
+          ~/.cache/godot-ci/godot --headless --import --quit || true
+          ~/.cache/godot-ci/godot --headless --import --quit
+
+      - name: Export Android APK
+        run: |
+          ~/.cache/godot-ci/godot --headless --verbose ${{ env.ANDROID_EXPORT_FLAG }} "Android" "$PWD/build/android/meriam-api.apk"
+          ls -lh build/android/meriam-api.apk
+
+      - name: Export Windows EXE
+        run: |
+          ~/.cache/godot-ci/godot --headless --verbose --export-release "Windows" "$PWD/build/windows/meriam-api.exe"
+          ls -lh build/windows/meriam-api.exe
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: meriam-api-android
+          path: build/android/meriam-api.apk
+          retention-days: 30
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: meriam-api-windows
+          path: build/windows/meriam-api.exe
+          retention-days: 30
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            build/android/meriam-api.apk
+            build/windows/meriam-api.exe

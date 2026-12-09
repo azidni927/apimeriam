@@ -1,0 +1,14 @@
+{
+  "name": "apimeriam-relay",
+  "version": "1.0.0",
+  "description": "WebSocket multiplayer relay and global room directory for Meriam Api (Godot 4)",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/relay.test.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

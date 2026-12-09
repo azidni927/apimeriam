@@ -1,15 +1,18 @@
 class_name OnlineLobby
 extends Node
-## Room lobby over ENet: the host creates a room and shares its code; a
-## friend joins with that code.  The code is Crockford base32 over
-## (IPv4, port), so no matchmaking server is needed - the address travels
-## with the code.  The host runs UPnP off-thread to forward the UDP port
-## and learn its public address; when UPnP can't (disabled, or the router
-## refuses), the public address is fetched over HTTPS instead and the code
-## works once the host forwards the UDP port by hand.  Networks behind
-## (carrier) NAT stay honestly LAN-only - the UI says so.
+## Online room lobby supporting two transports transparently:
 ##
-## Rooms carry metadata for the room list (map, Public/Private, name) and
+## 1. WebSocket Relay Server (default for internet play, e.g. https://meriam.projectar.web.id):
+##    Works behind any NAT / CGNAT / mobile data without UPnP or port-forwarding.
+##    Rooms get a short 6-char Crockford base32 code (XXX-XXX) and appear in the
+##    global room list fetched from GET /api/rooms.
+##
+## 2. Direct LAN / ENet fallback (used when IRONCLAD_LAN_ONLY=1, in headless tests
+##    without an explicit server URL, or when joining a legacy 11-char XXXX-XXXX-XXX
+##    LAN code).  LAN broadcast discovery still runs alongside the global list so
+##    local WiFi rooms stay visible even offline.
+##
+## Rooms carry metadata for the room list (map, Public/Private, name, HP) and
 ## a private room gates entry behind a PIN that main.gd checks over RPC.
 ## Seats (player vs spectator) are booked here so the advertised player
 ## count never counts a viewer as an opponent.
@@ -20,44 +23,52 @@ signal room_error(reason: String)
 signal opponent_joined(id: int)
 signal opponent_left(id: int)
 signal room_closed(reason: String)
-signal rooms_refresh          # the LAN room list changed (scan results)
-## The internet address settled after UPnP (mode: "manual" = a code that works
-## after a manual port forward, "none" = this network can't be reached online).
+signal rooms_refresh          # the room list changed (relay and/or LAN scan)
+## The internet address settled after UPnP (legacy ENet mode only).
 signal net_status(mode: String, code: String, host_ip: String, port: int, reason: String)
 
 enum St { IDLE, HOSTING, CONNECTING, JOINED }
 
+const DEFAULT_RELAY_URL := "https://meriam.projectar.web.id"
+const RELAY_POLL_EVERY := 2.5
+
 const PORT_BASE := 24565
 const PORT_TRIES := 10
 const MAX_SPECTATORS := 5     # viewers per room (main.gd's room_auth enforces it)
-## ENet connection cap: the guest + MAX_SPECTATORS viewers + headroom for peers that
+## Connection cap: the guest + MAX_SPECTATORS viewers + headroom for peers that
 ## are still connecting / typing a PIN / about to be turned away (those hold a slot).
 const MAX_PEERS := 16
 const ALPHABET := "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford base32
-const DEFAULT_CONNECT_TIMEOUT := 8.0
+const DEFAULT_CONNECT_TIMEOUT := 10.0
 
 # LAN room list: the host answers broadcast pings with its room info so the
-# online screen can show a live list (like a server browser, no server).
+# online screen can show local WiFi rooms too.
 const DISC_PORT := 24590
 const DISC_SLOTS := 8             # rooms on one machine spread over these ports
 const DISC_PING := "IC_PING"
 const DISC_INFO := "IC_INFO"
-const ROOM_TTL := 7.0         # seconds a listed room survives without an answer (3 missed pings)
-const KEEP_EVERY := 2.0       # while the online screen is open, ping the LAN this often
+const ROOM_TTL := 7.0         # seconds a listed LAN room survives without an answer
+const KEEP_EVERY := 2.0       # while the online screen is open, ping/poll this often
 
 var state: St = St.IDLE
 var code := ""
 var lan_code := ""            # LAN variant of the code (list replies use it)
 var is_host := false
-var lan_only := true          # no usable internet address (yet): LAN friends only
-var net_manual := false       # the internet code still needs a manual port forward
-var net_port := 0             # the port the internet code points at (0 = none)
-var battle_running := false   # main.gd: a duel is in progress in this room
+var lan_only := true          # false when hosted/joined via internet relay or public IP
+var net_manual := false       # legacy ENet: internet code needs manual port forward
+var net_port := 0             # legacy ENet: port the internet code points at (0 = none)
+var battle_running := false:  # main.gd: a duel is in progress in this room
+	set(v):
+		if battle_running == v:
+			return
+		battle_running = v
+		_relay_sync_meta()
 ## True when the last room_closed came from the HOST dropping us (not from us leaving).
 ## main.gd uses it to let a seated player take the room over instead of being kicked out.
 var host_dropped := false
 var connect_timeout := DEFAULT_CONNECT_TIMEOUT
-# ---- room metadata (advertised through the LAN discovery reply)
+var relay_url := DEFAULT_RELAY_URL
+# ---- room metadata (advertised through the relay / LAN discovery)
 var room_map := 0             # index into MainMenu.MAPS
 var room_type := "PUBLIC"     # PUBLIC | PRIVATE (private rooms need the PIN)
 var room_name := ""           # display name shown in the room list
@@ -65,25 +76,43 @@ var room_hp := 200            # HP every tank starts with in this room (host's p
 var room_pin := ""            # private-room PIN (host only, never advertised)
 var seats: Dictionary = {}    # peer id -> seat: 1 = player, -1 = spectator
 
+var _force_lan_only := false
+var _relay_peer: RelayMultiplayerPeer = null
+var _relay_creating := false
+var _relay_closed_reason := ""
+var _relay_req: HTTPRequest = null
+var _relay_req_busy := false
+var _relay_poll_t := 0.0
+var _relay_rooms: Array = []
+
 var _connect_t := 0.0
 var _upnp_gen := 0
 var _netip_gen := 0           # guards late HTTPS answers for a room we left
 var _netip_port := 0
 var _threads: Array[Thread] = []
-var _disc: PacketPeerUDP      # host side of the room list
+var _disc: PacketPeerUDP      # host side of the LAN room list
 var _disc_port := -1          # slot this room answered on (DISC_PORT + n)
-var _scan: PacketPeerUDP      # client side (scanner)
+var _scan: PacketPeerUDP      # client side (LAN scanner)
 var _scan_t := 0.0
 var _scan_gap := 0.0
 var _scan_keep := false       # online screen open: keep scanning so the list stays live
 var _keep_gap := 0.0
-var _rooms: Dictionary = {}   # code -> {players, state, t}
+var _rooms: Dictionary = {}   # LAN code -> {players, state, t, ...}
 
 
 func _ready() -> void:
 	var t := OS.get_environment("IRONCLAD_CONNECT_TIMEOUT")
 	if t.is_valid_float() and t.to_float() > 0.0:
 		connect_timeout = t.to_float()
+	var env_url := OS.get_environment("MERIAM_SERVER_URL").strip_edges()
+	if env_url.is_empty():
+		env_url = OS.get_environment("IRONCLAD_SERVER_URL").strip_edges()
+	if not env_url.is_empty():
+		relay_url = env_url.trim_suffix("/")
+	if OS.get_environment("IRONCLAD_LAN_ONLY") == "1" \
+			or (DisplayServer.get_name() == "headless" and env_url.is_empty()):
+		_force_lan_only = true
+
 	multiplayer.connected_to_server.connect(_on_connected)
 	multiplayer.connection_failed.connect(_on_connection_failed)
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
@@ -99,22 +128,71 @@ func _exit_tree() -> void:
 
 
 func _process(delta: float) -> void:
-	if state == St.CONNECTING:
+	if state == St.CONNECTING or _relay_creating:
 		_connect_t += delta
 		if _connect_t >= connect_timeout:
+			var was_creating := _relay_creating
+			_relay_creating = false
 			state = St.IDLE
+			is_host = false
 			_reset_peer()
-			room_error.emit("Couldn't reach that room")
+			room_error.emit("Couldn't reach the online server" if was_creating \
+				else "Couldn't reach that room")
 	_disc_poll()
 	_scan_poll(delta)
+	_relay_list_poll(delta)
+
+
+# --------------------------------------------------------------- relay config
+
+func use_relay() -> bool:
+	return not _force_lan_only and not relay_url.is_empty()
+
+
+func relay_http_url() -> String:
+	var u := relay_url.strip_edges().trim_suffix("/")
+	if u.begins_with("wss://"):
+		return "https://" + u.substr(6)
+	if u.begins_with("ws://"):
+		return "http://" + u.substr(5)
+	return u
+
+
+func relay_ws_url() -> String:
+	var u := relay_url.strip_edges().trim_suffix("/")
+	if u.begins_with("https://"):
+		u = "wss://" + u.substr(8)
+	elif u.begins_with("http://"):
+		u = "ws://" + u.substr(7)
+	elif not u.begins_with("ws://") and not u.begins_with("wss://"):
+		u = "wss://" + u
+	if not u.ends_with("/ws"):
+		u += "/ws"
+	return u
+
+
+static func is_relay_code(raw: String) -> bool:
+	var s := raw.strip_edges().to_upper().replace("-", "").replace(" ", "")
+	if s.length() != 6:
+		return false
+	for i in range(6):
+		if ALPHABET.find(s[i]) < 0:
+			return false
+	return true
+
+
+static func format_relay_code(raw: String) -> String:
+	var s := raw.strip_edges().to_upper().replace("-", "").replace(" ", "")
+	if s.length() == 6:
+		return s.substr(0, 3) + "-" + s.substr(3)
+	return s
 
 
 # ------------------------------------------------------------------ actions
 
-## Host: open an ENet server, map the port with UPnP and emit the code.
+## Host: open a room on the online relay server (or ENet LAN when LAN-only).
 ## opts (all optional): {"map": int, "type": "PUBLIC"|"PRIVATE",
-## "name": String, "pin": String} - the room list advertises map/type/name,
-## a PRIVATE room additionally requires the PIN before a peer gets a seat.
+## "name": String, "pin": String, "hp": int}
 func create_room(opts: Dictionary = {}) -> void:
 	if state != St.IDLE:
 		return
@@ -128,7 +206,38 @@ func create_room(opts: Dictionary = {}) -> void:
 		room_pin = random_pin()   # the UI left it blank: mint one here
 	seats.clear()
 	host_dropped = false
+	_relay_closed_reason = ""
 	_netip_gen += 1   # any address lookup still running belongs to an old room
+
+	if use_relay():
+		var rpeer := RelayMultiplayerPeer.new()
+		rpeer.relay_room_created.connect(_on_relay_room_created)
+		rpeer.relay_error.connect(_on_relay_error)
+		rpeer.relay_closed.connect(_on_relay_closed)
+		var meta := {
+			"map": room_map,
+			"room_type": room_type,
+			"name": room_name,
+			"hp": room_hp,
+			"max_peers": MAX_PEERS,
+		}
+		if rpeer.create_room(relay_ws_url(), meta) != OK:
+			room_error.emit("Could not connect to online server")
+			return
+		_relay_peer = rpeer
+		multiplayer.multiplayer_peer = rpeer
+		state = St.HOSTING
+		is_host = true
+		lan_only = false
+		net_manual = false
+		net_port = 0
+		code = ""
+		lan_code = ""
+		_relay_creating = true
+		_connect_t = 0.0
+		return
+
+	# Legacy LAN / ENet host path (headless tests or IRONCLAD_LAN_ONLY=1)
 	var peer := ENetMultiplayerPeer.new()
 	var port := -1
 	for i in PORT_TRIES:
@@ -152,32 +261,54 @@ func create_room(opts: Dictionary = {}) -> void:
 	room_created.emit(code, true)
 
 
-## Client: connect to the room carried by the code.
+## Client: connect to the room carried by the code (relay short code or legacy LAN code).
 func join_room(raw: String) -> void:
 	if state != St.IDLE:
 		return
-	var addr := decode_code(raw)
-	if addr.is_empty():
-		room_error.emit("Invalid room code")
-		return
-	var ip := String(addr.ip)
 	host_dropped = false
-	# a code that points at a public address means we're joining over the
-	# internet; a private one means the host is on our network (or offline)
-	lan_only = not _is_public_ip(ip)
-	# joining on the same machine: talk to loopback instead of the LAN IP
-	# (APIPA/virtual-adapter addresses often don't loop back at all)
-	if _is_local_ip(ip):
-		ip = "127.0.0.1"
-	var peer := ENetMultiplayerPeer.new()
-	if peer.create_client(ip, int(addr.port)) != OK:
-		room_error.emit("Could not start connecting")
+	_relay_closed_reason = ""
+
+	# 1) Legacy 11-char ENet LAN/direct code (XXXX-XXXX-XXX)
+	var addr := decode_code(raw)
+	if not addr.is_empty():
+		var ip := String(addr.ip)
+		lan_only = not _is_public_ip(ip)
+		if _is_local_ip(ip):
+			ip = "127.0.0.1"
+		var peer := ENetMultiplayerPeer.new()
+		if peer.create_client(ip, int(addr.port)) != OK:
+			room_error.emit("Could not start connecting")
+			return
+		multiplayer.multiplayer_peer = peer
+		state = St.CONNECTING
+		is_host = false
+		_connect_t = 0.0
+		code = raw.strip_edges().to_upper()
 		return
-	multiplayer.multiplayer_peer = peer
-	state = St.CONNECTING
-	is_host = false
-	_connect_t = 0.0
-	code = raw.strip_edges().to_upper()
+
+	# 2) Online relay 6-char room code (XXX-XXX)
+	if is_relay_code(raw):
+		if relay_url.is_empty():
+			room_error.emit("Online server is not configured")
+			return
+		var clean := format_relay_code(raw)
+		var rpeer := RelayMultiplayerPeer.new()
+		rpeer.relay_room_joined.connect(_on_relay_room_joined)
+		rpeer.relay_error.connect(_on_relay_error)
+		rpeer.relay_closed.connect(_on_relay_closed)
+		if rpeer.join_room(relay_ws_url(), clean) != OK:
+			room_error.emit("Could not connect to online server")
+			return
+		_relay_peer = rpeer
+		multiplayer.multiplayer_peer = rpeer
+		state = St.CONNECTING
+		is_host = false
+		lan_only = false
+		_connect_t = 0.0
+		code = clean
+		return
+
+	room_error.emit("Invalid room code")
 
 
 ## Close the peer and return to IDLE (silent for the local user).
@@ -188,6 +319,8 @@ func leave_room() -> void:
 	host_dropped = false
 	state = St.IDLE
 	is_host = false
+	_relay_creating = false
+	_relay_closed_reason = ""
 	code = ""
 	lan_code = ""
 	lan_only = true
@@ -202,7 +335,7 @@ func leave_room() -> void:
 	_netip_gen += 1   # drop an address lookup still in flight for this room
 	_disc_stop()
 	_reset_peer(was_host)   # only a leaving HOST may poke the peer: on a client
-	                        # that lost its host the ENet peer is already dead
+	                        # that lost its host the peer is already dead
 	if was_host:
 		room_closed.emit("Room closed")
 
@@ -213,16 +346,125 @@ func leave_room() -> void:
 func _reset_peer(tell_peers := false) -> void:
 	var p := multiplayer.multiplayer_peer
 	if p:
-		# Host leaving: tell every client right now (instead of letting them time out),
-		# so a seated player notices at once and can take the room over.
-		if tell_peers and p is ENetMultiplayerPeer and multiplayer.is_server():
+		if tell_peers and multiplayer.is_server():
 			for id in multiplayer.get_peers():
-				(p as ENetMultiplayerPeer).disconnect_peer(id, true)
+				p.disconnect_peer(id, true)
 		p.close()
 		multiplayer.multiplayer_peer = null
+	_relay_peer = null
+	_relay_creating = false
 
 
-# ------------------------------------------------------------------ UPnP
+# ----------------------------------------------------------- relay callbacks
+
+func _on_relay_room_created(new_code: String) -> void:
+	if state != St.HOSTING or not is_host:
+		return
+	_relay_creating = false
+	code = new_code
+	lan_only = false
+	_relay_sync_meta()
+	room_created.emit(code, false)
+
+
+func _on_relay_room_joined(joined_code: String, _peer_id: int) -> void:
+	if not joined_code.is_empty():
+		code = joined_code
+
+
+func _on_relay_error(message: String) -> void:
+	if state == St.IDLE:
+		return
+	_relay_creating = false
+	state = St.IDLE
+	is_host = false
+	code = ""
+	_reset_peer(false)
+	room_error.emit(message)
+
+
+func _on_relay_closed(reason: String) -> void:
+	_relay_closed_reason = reason
+	if state == St.IDLE:
+		return
+	_finish_server_disconnect()
+
+
+func _relay_sync_meta() -> void:
+	if _relay_peer != null and is_host and state == St.HOSTING and not _relay_creating:
+		_relay_peer.update_room_meta({
+			"players": player_count(),
+			"spectators": spectator_count(),
+			"state": "BATTLE" if battle_running else "WAITING",
+			"map": room_map,
+			"room_type": room_type,
+			"name": sanitize_name(room_name),
+			"hp": room_hp,
+		})
+
+
+# ----------------------------------------------------- relay room list HTTP
+
+func _relay_list_poll(delta: float) -> void:
+	if not use_relay():
+		return
+	if not _scan_keep:
+		return
+	if state == St.CONNECTING or state == St.JOINED:
+		return
+	_relay_poll_t -= delta
+	if _relay_poll_t <= 0.0:
+		_relay_poll_t = RELAY_POLL_EVERY
+		_relay_fetch_rooms()
+
+
+func _relay_fetch_rooms() -> void:
+	if not use_relay() or _relay_req_busy:
+		return
+	if _relay_req == null:
+		_relay_req = HTTPRequest.new()
+		_relay_req.timeout = 5.0
+		add_child(_relay_req)
+		_relay_req.request_completed.connect(_on_relay_rooms_response)
+	var url := relay_http_url() + "/api/rooms"
+	if _relay_req.request(url) == OK:
+		_relay_req_busy = true
+
+
+func _on_relay_rooms_response(result: int, http_code: int, _headers: PackedStringArray,
+		body: PackedByteArray) -> void:
+	_relay_req_busy = false
+	if result != HTTPRequest.RESULT_SUCCESS or http_code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if not (parsed is Dictionary):
+		return
+	var list_var: Variant = parsed.get("rooms", [])
+	if not (list_var is Array):
+		return
+	var next_rooms: Array = []
+	for item in list_var:
+		if not (item is Dictionary):
+			continue
+		var r: Dictionary = item
+		var rcode := String(r.get("code", ""))
+		if rcode.is_empty():
+			continue
+		next_rooms.append({
+			"code": rcode,
+			"players": int(r.get("players", 1)),
+			"state": String(r.get("state", "WAITING")),
+			"map": int(r.get("map", 0)),
+			"type": String(r.get("type", "PUBLIC")).to_upper(),
+			"name": String(r.get("name", "")),
+			"spectators": int(r.get("spectators", 0)),
+			"hp": int(r.get("hp", 200)),
+		})
+	_relay_rooms = next_rooms
+	rooms_refresh.emit()
+
+
+# ------------------------------------------------------------------ UPnP (legacy LAN mode)
 
 func _upnp_start(port: int) -> void:
 	if OS.get_environment("IRONCLAD_NO_UPNP") == "1" or DisplayServer.get_name() == "headless":
@@ -241,8 +483,6 @@ func _upnp_worker(port: int, gen: int) -> void:
 	if upnp.discover(2500) == UPNP.UPNP_RESULT_SUCCESS:
 		var gw := upnp.get_gateway()
 		if gw and gw.is_valid_gateway():
-			# ask for the WAN address FIRST: it is what reveals CGNAT /
-			# double-NAT even when the mapping itself reports success
 			ext = upnp.query_external_address()
 			mapped = upnp.add_port_mapping(port, port, "IRONCLAD", "UDP") \
 				== UPNP.UPNP_RESULT_SUCCESS
@@ -253,25 +493,19 @@ func _upnp_done(ext: String, mapped: bool, port: int, gen: int) -> void:
 	if gen != _upnp_gen or state != St.HOSTING:
 		return   # room already left while UPnP was discovering
 	if mapped and _is_public_ip(ext):
-		# the router mapped the port and its WAN side is a real address:
-		# the shared code is reachable from the internet right away
 		lan_only = false
 		net_manual = false
 		code = encode_address(ext, port)
 		room_created.emit(code, false)
 		return
 	if not ext.is_empty() and not _is_public_ip(ext):
-		# the gateway answered but its WAN side is private / CGNAT: no
-		# forward on THIS router can open a path to the room
 		net_status.emit("none", "", lan_ip(), port,
 			"cgnat" if ext.begins_with("100.") else "nat")
 		return
-	# UPnP is off (or refused the mapping): find the public address the
-	# HTTPS way and hand the host a code that works after a port forward
 	_netip_start(port, mapped)
 
 
-# --------------------------------------------- public address over HTTPS
+# --------------------------------------------- public address over HTTPS (legacy LAN mode)
 
 const NETIP_URLS := [
 	"https://api.ipify.org",
@@ -279,10 +513,6 @@ const NETIP_URLS := [
 	"https://checkip.amazonaws.com",
 ]
 
-## Ask a few echo services what address this machine reaches the internet
-## from.  Only used when UPnP couldn't: the answer either becomes a code
-## the host can use after forwarding the port by hand, or proof that this
-## network can't be joined online at all.
 func _netip_start(port: int, mapped: bool) -> void:
 	if OS.get_environment("IRONCLAD_NO_NETIP") == "1":
 		net_status.emit("none", "", lan_ip(), port, "unknown")
@@ -310,26 +540,23 @@ func _on_netip_response(result: int, http_code: int, _headers: PackedStringArray
 		attempt: int) -> void:
 	req.queue_free()
 	if gen != _netip_gen or state != St.HOSTING:
-		return   # the room changed or was left while we were asking
+		return
 	var ip := body.get_string_from_utf8().strip_edges()
 	if result == HTTPRequest.RESULT_SUCCESS and http_code == 200 \
 			and ip.is_valid_ip_address():
 		_netip_ok(ip, mapped, gen)
 	else:
-		_netip_fetch(gen, mapped, attempt + 1)   # try the next echo service
+		_netip_fetch(gen, mapped, attempt + 1)
 
 
 func _netip_ok(ip: String, mapped: bool, gen: int) -> void:
 	if gen != _netip_gen or state != St.HOSTING:
 		return
 	if not _is_public_ip(ip):
-		# the address our traffic leaves through is private / carrier NAT:
-		# forwarding on this router cannot expose the room
 		net_status.emit("none", "", lan_ip(), _netip_port,
 			"cgnat" if ip.begins_with("100.") else "nat")
 		return
 	if mapped:
-		# UPnP had mapped the port after all: full auto internet code
 		lan_only = false
 		net_manual = false
 		code = encode_address(ip, _netip_port)
@@ -342,8 +569,6 @@ func _netip_ok(ip: String, mapped: bool, gen: int) -> void:
 	net_status.emit("manual", code, lan_ip(), _netip_port, "")
 
 
-## The instruction line shown while the internet code still needs a manual
-## port forward ("" when there is nothing to explain).
 func net_hint() -> String:
 	if not net_manual:
 		return ""
@@ -352,8 +577,6 @@ func net_hint() -> String:
 		% [net_port, lan_ip()]
 
 
-## A real, reachable-from-the-internet IPv4 (rejects private ranges,
-## link-local, loopback and carrier-grade NAT 100.64/10).
 static func _is_public_ip(ip: String) -> bool:
 	if not ip.is_valid_ip_address() or ip.contains(":"):
 		return false
@@ -375,11 +598,6 @@ static func _is_public_ip(ip: String) -> bool:
 
 # ------------------------------------------------------- LAN room list
 
-## Host side: answer IC_PING broadcasts with the room's current info.
-## Several rooms may live on one machine (test rigs, multiple windows), so
-## the responder takes the first free slot of DISC_PORT..DISC_PORT_MAX and
-## the scanner pings every slot — otherwise only the first room would ever
-## answer and the list would show a single entry.
 func _disc_start() -> void:
 	if OS.get_environment("IRONCLAD_NO_DISC") == "1":
 		return
@@ -392,7 +610,7 @@ func _disc_start() -> void:
 			_disc_port = DISC_PORT + i
 			break
 	if _disc == null:
-		return   # every slot on this machine is taken by other rooms
+		return
 	if _disc.has_method("set_broadcast_enabled"):
 		_disc.call("set_broadcast_enabled", true)
 
@@ -414,7 +632,6 @@ func _disc_poll() -> void:
 			continue
 		var players := player_count() if state == St.HOSTING else 1
 		var st := "BATTLE" if battle_running else "WAITING"
-		# v2 reply: |map|type|name appended, v3: |spectators, v4: |hp (older clients ignore the tail)
 		var reply := "%s|%s|%d|%s|%d|%s|%s|%d|%d" % [DISC_INFO,
 			lan_code if not lan_code.is_empty() else code, players, st,
 			room_map, room_type, sanitize_name(room_name), spectator_count(), room_hp]
@@ -422,12 +639,13 @@ func _disc_poll() -> void:
 		_disc.put_packet(reply.to_utf8_buffer())
 
 
-## Client side: ping the LAN for ~1.5s and collect room replies.
+## Client side: fetch relay rooms and ping the LAN for ~1.5s.
 func start_scan() -> void:
-	# a host may scan too (the room list shows its own room as well);
-	# only peers that are mid-connect/join stay out of the list
 	if state == St.CONNECTING or state == St.JOINED:
 		return
+	if use_relay():
+		_relay_poll_t = RELAY_POLL_EVERY
+		_relay_fetch_rooms()
 	if _scan == null:
 		_scan = PacketPeerUDP.new()
 		if _scan.bind(0) != OK:
@@ -442,24 +660,20 @@ func start_scan() -> void:
 
 
 func is_scanning() -> bool:
-	return _scan_t > 0.0
+	return _scan_t > 0.0 or _relay_req_busy
 
 
-## The online screen opened (on) or closed (off).  While on, the LAN is pinged every
-## KEEP_EVERY seconds, so rooms stay listed, new ones show up by themselves and a
-## room only disappears once its host stops answering.  Also what REFRESH calls.
+## While the online screen is open, keep polling relay + LAN every ~2s.
 func watch_rooms(on: bool) -> void:
 	_scan_keep = on
 	if on:
-		start_scan()   # an immediate burst, the list itself is never cleared
+		start_scan()
 
 
 func _disc_ping() -> void:
 	if _scan == null:
 		return
 	var payload := DISC_PING.to_utf8_buffer()
-	# limited broadcast reaches the LAN; loopback covers same-machine tests.
-	# every slot is pinged so rooms that had to take a higher port answer too.
 	for i in DISC_SLOTS:
 		var port := DISC_PORT + i
 		_scan.set_dest_address("255.255.255.255", port)
@@ -499,7 +713,6 @@ func _scan_poll(delta: float) -> void:
 				"players": int(p[2]),
 				"state": String(p[3]),
 				"t": now,
-				# v2 fields; .get() keeps old-format replies working
 				"map": int(p[4]) if p.size() > 4 and String(p[4]).is_valid_int() else 0,
 				"type": String(p[5]).to_upper() if p.size() > 5 else "PUBLIC",
 				"name": String(p[6]) if p.size() > 6 else "",
@@ -508,8 +721,7 @@ func _scan_poll(delta: float) -> void:
 			}
 			changed = true
 		if burst and _scan_t <= 0.0:
-			changed = true   # publish the final list of this scan pass
-	# a room leaves the list only after its host stopped answering for ROOM_TTL
+			changed = true
 	for k in _rooms.keys():
 		if now - float(_rooms[k]["t"]) > ROOM_TTL:
 			_rooms.erase(k)
@@ -518,12 +730,24 @@ func _scan_poll(delta: float) -> void:
 		rooms_refresh.emit()
 
 
-## Rooms found by the last scan, waiting rooms first.
+## Rooms from relay server + LAN discovery, waiting rooms first.
 func get_rooms() -> Array:
+	var seen := {}
 	var out := []
+	for item in _relay_rooms:
+		var r: Dictionary = item
+		var c := String(r.get("code", ""))
+		if c.is_empty() or seen.has(c):
+			continue
+		seen[c] = true
+		out.append(r.duplicate())
 	for k in _rooms:
+		var c := String(k)
+		if seen.has(c):
+			continue
+		seen[c] = true
 		out.append({
-			"code": String(k),
+			"code": c,
 			"players": int(_rooms[k]["players"]),
 			"state": String(_rooms[k]["state"]),
 			"map": int(_rooms[k].get("map", 0)),
@@ -541,14 +765,10 @@ func get_rooms() -> Array:
 
 # ------------------------------------------------------- seats / room meta
 
-## True when entry needs the room PIN (main.gd gates it over RPC).
 func is_private() -> bool:
 	return room_type == "PRIVATE"
 
 
-## Players the room list advertises: the host plus a granted player seat.
-## Spectators are deliberately left out so a full-looking room (2/2) means
-## "both duel slots are taken", never "someone is watching".
 func player_count() -> int:
 	var n := 1   # the host always sits at seat 0
 	for s in seats.values():
@@ -557,7 +777,6 @@ func player_count() -> int:
 	return n
 
 
-## Viewers currently seated (seat -1).
 func spectator_count() -> int:
 	var n := 0
 	for s in seats.values():
@@ -566,7 +785,6 @@ func spectator_count() -> int:
 	return n
 
 
-## True once the player seat (seat 1) has been handed out.
 func seat1_taken() -> bool:
 	for s in seats.values():
 		if int(s) >= 0:
@@ -574,32 +792,30 @@ func seat1_taken() -> bool:
 	return false
 
 
-## Book a seat for a connected peer (1 = player, -1 = spectator).
 func assign_seat(peer_id: int, seat: int) -> void:
 	seats[peer_id] = seat
+	_relay_sync_meta()
 
 
 func free_seat(peer_id: int) -> void:
 	seats.erase(peer_id)
+	_relay_sync_meta()
 
 
 func seat_of(peer_id: int) -> int:
 	return int(seats.get(peer_id, -2))   # -2 = unknown peer
 
 
-## Does this PIN open the room?  Public rooms accept anything.
 func pin_ok(pin: String) -> bool:
 	if not is_private():
 		return true
 	return normalize_pin(pin) == room_pin
 
 
-## Strip formatting a human may type into the PIN field.
 static func normalize_pin(raw: String) -> String:
 	return raw.strip_edges().to_upper().replace("-", "").replace(" ", "")
 
 
-## Mint a readable 6-char PIN from the room-code alphabet (no I/L/O/U).
 static func random_pin() -> String:
 	var s := ""
 	for i in 6:
@@ -607,7 +823,6 @@ static func random_pin() -> String:
 	return s
 
 
-## Room names travel in a "|" delimited packet: no pipes, no breaks, capped.
 static func sanitize_name(raw: String) -> String:
 	var s := raw.replace("|", "/").replace("\n", " ").replace("\r", " ").strip_edges()
 	return s.substr(0, 24)
@@ -621,22 +836,36 @@ func _on_connected() -> void:
 
 
 func _on_connection_failed() -> void:
+	if state == St.IDLE:
+		return
+	var was_creating := _relay_creating
+	_relay_creating = false
 	state = St.IDLE
 	is_host = false
 	_reset_peer()
-	room_error.emit("Couldn't reach that room")
+	room_error.emit("Couldn't reach the online server" if was_creating \
+		else "Couldn't reach that room")
 
 
 func _on_server_disconnected() -> void:
 	if state == St.IDLE:
 		return
+	_finish_server_disconnect()
+
+
+func _finish_server_disconnect() -> void:
 	var was_host := is_host
+	var custom_reason := _relay_closed_reason
+	_relay_closed_reason = ""
+	_relay_creating = false
 	state = St.IDLE
 	is_host = false
 	code = ""
 	host_dropped = not was_host   # a client lost its host
 	_reset_peer()
-	room_closed.emit("Host closed the room" if was_host else "Host left the room")
+	var msg := custom_reason if not custom_reason.is_empty() \
+		else ("Disconnected from server" if was_host else "Host left the room")
+	room_closed.emit(msg)
 
 
 func _on_peer_connected(id: int) -> void:
@@ -651,7 +880,7 @@ func _on_peer_disconnected(id: int) -> void:
 
 # ------------------------------------------------------------------- codec
 
-## "a.b.c.d:port" -> "XXXX-XXXX" (Crockford base32, 32+16 bits + checksum).
+## "a.b.c.d:port" -> "XXXX-XXXX-XXX" (Crockford base32, 32+16 bits + checksum).
 static func encode_address(ip: String, port: int) -> String:
 	var parts := ip.split(".")
 	if parts.size() != 4 or port < 1 or port > 65535:
@@ -667,11 +896,10 @@ static func encode_address(ip: String, port: int) -> String:
 	var s := ""
 	for i in range(11):
 		s = ALPHABET[(v >> (5 * i)) & 31] + s
-	# grouped 4-4-3 so the code is easy to read aloud; decode ignores dashes
 	return s.substr(0, 4) + "-" + s.substr(4, 4) + "-" + s.substr(8)
 
 
-## "XXXX-XXXX" -> {ip, port}; empty Dictionary when invalid.
+## "XXXX-XXXX-XXX" -> {ip, port}; empty Dictionary when invalid.
 static func decode_code(raw: String) -> Dictionary:
 	var s := raw.strip_edges().to_upper().replace("-", "").replace(" ", "")
 	if s.length() != 11:
@@ -701,24 +929,21 @@ static func _checksum(data: int) -> int:
 	return cs
 
 
-## First usable IPv4 of this machine (the LAN address).  Private ranges win
-## over APIPA (169.254.x) so the shared code points at a real interface.
 static func lan_ip() -> String:
 	var apipa := ""
 	for a in IP.get_local_addresses():
 		if a.contains(":"):
-			continue   # IPv6
+			continue
 		if a.begins_with("127."):
 			continue
 		if a.begins_with("169.254."):
 			if apipa.is_empty():
 				apipa = a
 			continue
-		return a   # 10./172.16-31./192.168. or public
+		return a
 	return apipa if not apipa.is_empty() else "127.0.0.1"
 
 
-## True when the address belongs to this machine (same-machine join).
 static func _is_local_ip(ip: String) -> bool:
 	if ip.begins_with("127."):
 		return true
