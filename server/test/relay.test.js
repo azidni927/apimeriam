@@ -186,6 +186,7 @@ test("serves official portal, self-hosted fonts, and allowlisted game assets saf
     const html = await home.text();
     assert.match(html, /Meriam Api/);
     assert.match(html, /Arifian Ilham Nur R/);
+    assert.match(html, /Aksi Menjaga Bumi Asri/);
 
     const css = await fetch(`${baseHttp}/styles.css`);
     assert.equal(css.status, 200);
@@ -195,6 +196,8 @@ test("serves official portal, self-hosted fonts, and allowlisted game assets saf
     assert.equal(fonts.status, 200);
     const uin = await fetch(`${baseHttp}/game-assets/logo_uin.png`);
     assert.equal(uin.status, 200);
+    const mascot = await fetch(`${baseHttp}/assets/mascot-amba.jpg`);
+    assert.equal(mascot.status, 200);
 
     // Path traversal or non-allowlisted asset must be rejected with 404
     const blocked = await fetch(`${baseHttp}/game-assets/../project.godot`);

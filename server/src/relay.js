@@ -34,6 +34,8 @@ const MIME_TYPES = {
   ".js": "application/javascript; charset=utf-8",
   ".woff2": "font/woff2",
   ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
 };
@@ -456,13 +458,15 @@ export function createRelayServer(options = {}) {
       }
     }
 
-    if (req.method === "GET" && (url.pathname === "/styles.css" || url.pathname === "/app.js" || url.pathname.startsWith("/fonts/"))) {
+    if (req.method === "GET" && (url.pathname === "/styles.css" || url.pathname === "/app.js" || url.pathname.startsWith("/fonts/") || url.pathname.startsWith("/assets/"))) {
       const rel = url.pathname.replace(/^\/+/, "");
       const target = path.resolve(PUBLIC_DIR, rel);
       if (target.startsWith(PUBLIC_DIR + path.sep)) {
         const cache = url.pathname.endsWith(".woff2")
           ? "public, max-age=31536000, immutable"
-          : "public, max-age=300";
+          : url.pathname.startsWith("/assets/")
+            ? "public, max-age=86400"
+            : "public, max-age=300";
         serveStaticFile(res, target, cache);
         return;
       }

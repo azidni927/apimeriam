@@ -35,7 +35,8 @@ Unlike single-player student demos or LAN-only prototypes that break outside loc
 - **5 battle arenas:** Alpine Valley, Burned City, Neon Harbor, Moonlit Hills, Sunset Coast.
 - **Game modes:** Solo Roguelite Campaign (progressive upgrades + best run), Online 1v1 Duel (Draft Pick, Public/Private PIN, up to 5 live spectators, Host Migration), and LAN Wi-Fi fallback.
 - **Live endpoints available on same origin:** `GET /health` (server uptime, active rooms, online clients) and `GET /api/rooms` (live list of active rooms with map, status, players, spectators, HP).
-- **Development Team (UIN):** Arifian Ilham Nur R, Fiki Alif Maulana, Alfin Zidni Lutfika, Tengku Alfattir Hakim, Muhammad Afif Julian, Malek Mohamed.
+- **Development Team (AMBA — Aksi Menjaga Bumi Asri · UIN):** Arifian Ilham Nur R, Fiki Alif Maulana, Alfin Zidni Lutfika, Tengku Alfattir Hakim, Muhammad Afif Julian, Malek Mohamed.
+- **Official Team Mascots:** `public/assets/mascot-amba.jpg` (Arya, Mika, Bima, Azka).
 
 ## Brand Commitments
 
