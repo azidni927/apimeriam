@@ -40,6 +40,12 @@ var ai_shooter: Tank
 var ai_target: Tank
 var shake_t := 0.0
 var shake_amp := 0.0
+# ---- result camera: the splash zooms onto the winner (VICTORY) / loser (DEFEAT)
+const RESULT_ZOOM := 1.9
+var cam_on := false
+var cam_zoom := 1.0
+var cam_focus := Vector2(576.0, 324.0)   # stage centre at rest
+var _cam_tween: Tween
 var move_held := 0
 var aim_held := 0
 const TOUCH_AIM_DEG := 0.45      # barrel degrees per pixel of finger drag
@@ -667,6 +673,7 @@ func _auto_report(marker: String, payload: String) -> void:
 ## waiting room again.  The lobby, our seat and the viewer flag are left untouched.
 func _net_back_to_room() -> void:
 	_set_game_paused(false)
+	_clear_result_fx()
 	if net_started:
 		net_started = false
 		net_pending_start = -1
@@ -770,6 +777,7 @@ func _begin_online_battle(seed_v: int, wind0: float) -> void:
 	if net_started:
 		return
 	net_started = true
+	_clear_result_fx()   # flat camera + clean moods for the new duel
 	draft_active = false
 	net_am_host = lobby.is_host
 	net_pending_start = -1
@@ -845,6 +853,7 @@ func _spawn_online() -> void:
 ## Tear the duel down (disconnect / leave) and show the menu again.
 func _net_end_battle() -> void:
 	_set_game_paused(false)
+	_clear_result_fx()
 	_reset_spectator()
 	_reset_draft()
 	if not net_started:
@@ -1520,6 +1529,7 @@ func _sfx(sound: String) -> void:
 
 func _start_battle() -> void:
 	_set_game_paused(false)
+	_clear_result_fx()   # any leftover camera zoom / moods from the last match
 	_music_context("match")
 	_apply_map_bg("")   # campaign: the map picked on the menu screen
 	for t in tanks:
@@ -1565,6 +1575,7 @@ func _start_run() -> void:
 
 ## Victory: hide the result, show three random upgrade cards.
 func _show_upgrades() -> void:
+	_clear_result_fx()
 	var pool := [
 		{"id": "damage", "name": "HEAVY SHELLS", "desc": "+25% damage from your shells"},
 		{"id": "fuel", "name": "ECONOMY ENGINE", "desc": "-35% fuel used while driving"},
@@ -1599,6 +1610,7 @@ func _on_upgrade_pick(idx: int) -> void:
 
 ## Defeat: record the run and land back on the campaign screen.
 func _end_run() -> void:
+	_clear_result_fx()
 	_set_game_paused(false)
 	menu.record_run(run_battle - 1)   # the battle that was just lost
 	run_active = false
@@ -1856,9 +1868,10 @@ func _show_result() -> void:
 	lobby.battle_running = false   # the room list shows WAITING again
 	if test_mode:
 		print("RESULT: win=", pending_result == 1)
-	hud.set_result(pending_result == 1)
+	# the splash art speaks for itself; a viewer has no side, so their splash
+	# always celebrates the winner (the neutral BATTLE OVER stays as fallback text)
+	hud.set_result(pending_result == 1 or net_spectator)
 	if net_spectator:
-		# the viewer has no side: a neutral headline instead of VICTORY/DEFEAT
 		hud.set_result_text("BATTLE OVER", Color(0.72, 0.82, 1.0))
 	hud.set_result_visible(true)
 	if run_active:
@@ -1868,6 +1881,7 @@ func _show_result() -> void:
 	else:
 		hud.set_restart_text("PLAY AGAIN")
 	hud.set_online_result(net_started and not run_active)   # online: STAY IN ROOM + LEAVE ROOM
+	_begin_result_fx()   # camera fly-in + winner hop / loser sulk (before the panel fades)
 	if not result_out.is_empty():
 		var fio := FileAccess.open(result_out, FileAccess.WRITE)
 		if fio:
@@ -1882,6 +1896,70 @@ func _show_result() -> void:
 			net_quit_t = 1.5
 	if not auto_result_act.is_empty():
 		auto_result_t = auto_result_delay   # the automation acts after the delay
+
+
+## End-of-match flourish: every tank takes a mood (alive = hopping winner,
+## wreck = sulking loser) and the camera eases onto the tank the splash is
+## about — the winner on VICTORY, the loser on DEFEAT.  Purely visual: the
+## result panel fades in a beat later so the player sees the tanks first.
+func _begin_result_fx() -> void:
+	for t in tanks:
+		var tk := t as Tank
+		if tk == null:
+			continue
+		if tk.alive:
+			tk.play_happy()
+		else:
+			tk.play_sad()
+	var focus := _result_focus()
+	if focus == null:
+		return
+	# start from the flat stage view, then fly in over ~1.1 s
+	var vp := get_viewport().get_visible_rect().size
+	var off := Vector2(maxf((vp.x - 1152.0) * 0.5, 0.0), maxf((vp.y - 648.0) * 0.5, 0.0))
+	cam_on = true
+	cam_zoom = 1.0
+	cam_focus = vp * 0.5 - off
+	if _cam_tween:
+		_cam_tween.kill()
+	_cam_tween = create_tween()
+	_cam_tween.set_parallel(true)
+	_cam_tween.tween_property(self, "cam_focus", focus.position, 1.1) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_cam_tween.tween_property(self, "cam_zoom", RESULT_ZOOM, 1.1) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
+
+## The tank the result camera lands on: participants always watch their own
+## hull (they are the winner when the splash says VICTORY, the loser when it
+## says DEFEAT), spectators fly to whoever is still standing.
+func _result_focus() -> Tank:
+	if player != null and not net_spectator:
+		return player
+	for t in tanks:
+		var tk := t as Tank
+		if tk != null and tk.alive:
+			return tk
+	for t in tanks:
+		var tk := t as Tank
+		if tk != null:
+			return tk
+	return null
+
+
+## Leave the result screen: flat camera again, moods off.
+func _clear_result_fx() -> void:
+	if _cam_tween:
+		_cam_tween.kill()
+		_cam_tween = null
+	cam_on = false
+	cam_zoom = 1.0
+	if stage_fit:
+		stage_fit.clear_camera()
+	for t in tanks:
+		var tk := t as Tank
+		if tk != null:
+			tk.clear_mood()
 
 
 func _charge_start() -> void:
@@ -2220,6 +2298,10 @@ func _process(delta: float) -> void:
 		world.position = Vector2(randf_range(-k, k), randf_range(-k, k))
 		if shake_t <= 0.0:
 			world.position = Vector2.ZERO
+
+	# result camera: keep world + backdrop locked on the focus tank
+	if cam_on:
+		stage_fit.set_camera(cam_zoom, cam_focus)
 
 	# keep order panel HP fresh
 	if state != S.MENU and state != S.RESULT:

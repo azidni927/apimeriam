@@ -21,3 +21,6 @@ Thumbs.db
 
 # relay server dependencies
 server/node_modules/
+
+# Godot temp files (editor save leftovers like ~libfoo.dll)
+~*

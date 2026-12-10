@@ -26,6 +26,12 @@ const SHOOT_BARREL_RECOIL := [0.0, 3.0, 2.0, 1.0, 0.0]
 # whole tank flashes together (hull frames: 0.89 / 0.50 / 0.22 / 0.0)
 const HIT_FLASH := [0.89, 0.5, 0.22, 0.0]
 const FLASH_SHADER := "shader_type canvas_item;\nuniform float flash : hint_range(0.0, 1.0) = 0.0;\nvoid fragment() {\n\tCOLOR.rgb = mix(COLOR.rgb, vec3(1.0), flash);\n}\n"
+# ---- end-of-match mood (result screen): alive tanks hop, wrecks sulk ----
+const HAPPY_PERIOD := 0.55   # seconds per celebration hop
+const HOP_H := 20.0          # apex height of the hop (px)
+const SAD_SWAY := 0.10       # rad: slow dejected rock
+const SAD_DROOP := -32.0     # deg: barrel sag while sulking
+const TEAR_PERIOD := 0.7     # seconds per tear drop slide
 
 # --- stats, set per tank type in the .tscn (Inspector) ---
 @export var display_name := "Tank"
@@ -60,6 +66,9 @@ var _flash_amt := -1.0
 var dust: Array = []       # [{p: Vector2(world), t: float, dur: float}]
 var dust_acc := 0.0
 var show_labels := true    # false while baking menu previews (no name/hp bar)
+var mood := 0              # result screen: 0 off, 1 happy (hop), 2 sad (sulk)
+var mood_t := 0.0          # mood clock
+var _mood_dy := 0.0        # current hop lift; the name/hp label rides it too
 
 @onready var body_sprite: AnimatedSprite2D = $Body
 @onready var barrel_sprite: Sprite2D = $Barrel
@@ -151,16 +160,35 @@ func _anim_off() -> Vector2:
 func _sync_visuals() -> void:
 	var off := _anim_off()
 	var f := float(facing)
-	body_sprite.scale = Vector2(f, 1.0)          # mirror the hull when facing left
-	var body_pos := Vector2(off.x * f, off.y)
+	# end-of-match mood: the celebration hop lifts (and squashes) the whole
+	# hull, the sad pose rocks the hull and lets the barrel hang low
+	var hop := 0.0
+	var mood_rot := 0.0
+	var sx := 1.0
+	var sy := 1.0
+	if mood == 1 and alive:
+		var ph := fmod(mood_t, HAPPY_PERIOD) / HAPPY_PERIOD
+		var k := sin(ph * PI)                     # 0 at touchdown .. 1 at apex
+		hop = -HOP_H * k
+		sy = 0.88 + 0.20 * k                      # squash on landing, stretch at apex
+		sx = 1.10 - 0.15 * k
+		hop += (1.0 - sy) * hull_h * 0.5          # keep the tracks planted while squashed
+	elif mood == 2:
+		mood_rot = sin(mood_t * 2.4) * SAD_SWAY   # slow dejected rock
+	_mood_dy = hop
+	body_sprite.scale = Vector2(f * sx, sy)       # mirror the hull when facing left
+	var body_pos := Vector2(off.x * f, off.y + hop)
 	body_sprite.position = body_pos
 	# dizzy wobble while stunned (works for every tank type).  The hull tilts about its
 	# own centre, so the turret socket and the barrel must ride the same rotation or
 	# the barrel would drift off the turret.
 	var wob := sin(stun_t * 16.0) * 0.05 if stunned and alive else 0.0
+	wob += mood_rot
 	body_sprite.rotation = wob
 	var pivot := body_pos + Vector2(pivot_off.x * f, pivot_off.y).rotated(wob)
 	var a := deg_to_rad(angle_deg)
+	if mood == 2:
+		a = deg_to_rad(SAD_DROOP)                 # the loser's barrel hangs low
 	var dir := Vector2(cos(a) * f, -sin(a)).rotated(wob)
 	# firing: the barrel slides back along its axis (its base is hidden under the hull)
 	var recoil := 0.0
@@ -209,6 +237,28 @@ func play_shoot() -> void:
 	var s := randf_range(0.85, 1.3)
 	muzzle_flash.scale = Vector2(s, s)
 	_sync_animation()
+
+## Result screen: the winning hull hops on the spot (squash + stretch).
+func play_happy() -> void:
+	if not alive:
+		return
+	mood = 1
+	mood_t = 0.0
+
+
+## Result screen: the beaten hull sulks — drooped barrel, slow dejected sway
+## and a couple of tears.  Wrecks keep their frozen frames; only the pose moves.
+func play_sad() -> void:
+	mood = 2
+	mood_t = 0.0
+
+
+## Leave the result screen: back to the plain idle pose.
+func clear_mood() -> void:
+	mood = 0
+	mood_t = 0.0
+	_mood_dy = 0.0
+
 
 func try_move(dir: int, delta: float) -> bool:
 	if not alive or not grounded or fuel <= 0.0 or terrain == null:
@@ -316,6 +366,8 @@ func _process(delta: float) -> void:
 		move_t -= delta
 	if shoot_t > 0.0:
 		shoot_t -= delta
+	if mood != 0:
+		mood_t += delta
 	if hit_t > 0.0:
 		hit_t -= delta
 	if smoke_t > 0.0:
@@ -375,10 +427,18 @@ func _draw() -> void:
 			var sp := Vector2(cos(a) * 15.0, sy + sin(a) * 5.0)
 			draw_circle(sp, 4.0, Color(1.0, 0.85, 0.25, 0.92))
 			draw_circle(sp, 2.0, Color(1.0, 1.0, 0.75, 1.0))
-	# name + hp above (skipped when baking menu previews)
+	# the loser cries: two blue tears slide down the front of the hull
+	if mood == 2:
+		for i in 2:
+			var ph := fmod(mood_t / TEAR_PERIOD + float(i) * 0.5, 1.0)
+			var tp := Vector2(float(facing) * (8.0 + float(i) * 13.0),
+				-hull_h * 0.5 - 6.0 + ph * (hull_h + 16.0))
+			draw_circle(tp, 3.2, Color(0.45, 0.7, 1.0, 0.9 * (1.0 - ph)))
+			draw_circle(tp + Vector2(-0.8, -1.2), 1.2, Color(0.8, 0.92, 1.0, 0.9 * (1.0 - ph)))
+	# name + hp above (skipped when baking menu previews; the label rides the hop)
 	if show_labels:
 		var f := ThemeDB.fallback_font
-		var y0 := -hull_h * 0.5 - 26.0
+		var y0 := -hull_h * 0.5 - 26.0 + _mood_dy
 		var w := 110.0
 		var p := Vector2(-w * 0.5, y0)
 		draw_string_outline(f, p, display_name, HORIZONTAL_ALIGNMENT_CENTER, int(w), 11, 3, Color(0, 0, 0, 0.9))

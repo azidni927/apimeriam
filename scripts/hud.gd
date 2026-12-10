@@ -15,6 +15,11 @@ signal stay_pressed          # online result screen: STAY IN ROOM
 const BAR_H := 116
 ## Touch screens: a taller bar with thumb-sized buttons (terrain rarely goes below y=510).
 const BAR_H_TOUCH := 140
+## The result screen plays its camera zoom + tank moods for a beat first;
+## the dim panel and the splash art fade in after this delay.
+const RESULT_INTRO_DELAY := 0.7
+## The splash art is fitted inside this box, top-centred above the buttons.
+const BANNER_BOX := Vector2(660.0, 296.0)
 
 var root: Control
 var touch := false     # touch screen: bigger buttons
@@ -39,6 +44,10 @@ var order_rows: Dictionary = {}
 var message_label: Label
 var viewer_badge: ViewerBadge   # eye + spectator count (online matches)
 var result_label: Label
+var banner: TextureRect         # VICTORY / DEFEAT splash art (replaces the headline)
+var _intro_tween: Tween         # dim panel fade-in
+var _banner_tween: Tween        # splash slam-in
+var _bob_tween: Tween           # endless gentle pulse after the slam
 
 var msg_tween: Tween
 
@@ -428,6 +437,15 @@ func _build_result() -> void:
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	result_overlay.add_child(dim)
 
+	# VICTORY / DEFEAT splash art: sized + shown by set_result(); the text
+	# headline below stays as the fallback if the texture is missing
+	banner = TextureRect.new()
+	banner.name = "ResultBanner"
+	banner.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	banner.visible = false
+	result_overlay.add_child(banner)
+
 	result_label = Label.new()
 	_place(result_label, Vector4(0, 0, 1, 0), Vector4(0, 200, 0, 290))
 	result_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -481,13 +499,76 @@ func set_viewers(n: int) -> void:
 
 func set_result_visible(v: bool) -> void:
 	result_overlay.visible = v
+	if _intro_tween:
+		_intro_tween.kill()
+		_intro_tween = null
+	if v:
+		# the camera zoom + tank moods play first: hold the panel invisible,
+		# then fade the dim, splash art and buttons in together
+		result_overlay.modulate.a = 0.0
+		_intro_tween = create_tween()
+		_intro_tween.tween_interval(RESULT_INTRO_DELAY)
+		_intro_tween.tween_property(result_overlay, "modulate:a", 1.0, 0.35) \
+			.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	else:
+		result_overlay.modulate.a = 1.0
+		_kill_banner_tweens()
 
 func set_result(win: bool) -> void:
 	result_label.text = "VICTORY!" if win else "DEFEAT"
 	result_label.add_theme_color_override("font_color", Color(1.0, 0.84, 0.3) if win else Color(0.95, 0.35, 0.3))
+	_show_banner(win)
+
+
+## Fit the splash art above the buttons and slam it in (scale 2 -> 1 with an
+## overshoot) as the panel fades up; afterwards it pulses gently forever.
+func _show_banner(win: bool) -> void:
+	_kill_banner_tweens()
+	var path := "res://assets/victory_banner.png" if win else "res://assets/defeat_banner.png"
+	var tex := load(path) as Texture2D
+	if tex == null:
+		banner.visible = false
+		result_label.visible = true   # fall back to the text headline
+		return
+	banner.texture = tex
+	var s := minf(BANNER_BOX.x / float(tex.get_width()), BANNER_BOX.y / float(tex.get_height()))
+	var w := float(tex.get_width()) * s
+	var h := float(tex.get_height()) * s
+	_place(banner, Vector4(0.5, 0.0, 0.5, 0.0), Vector4(-w * 0.5, 18.0, w * 0.5, 18.0 + h))
+	banner.pivot_offset = Vector2(w, h) * 0.5
+	banner.visible = true
+	result_label.visible = false    # the art IS the headline now
+	banner.scale = Vector2(2.0, 2.0)
+	_banner_tween = create_tween()
+	_banner_tween.tween_interval(RESULT_INTRO_DELAY)
+	_banner_tween.tween_property(banner, "scale", Vector2.ONE, 0.5) \
+		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_banner_tween.tween_callback(_start_banner_bob)
+
+
+## Endless gentle pulse once the slam has landed (start value = the settled 1.0).
+func _start_banner_bob() -> void:
+	if banner == null or not banner.visible:
+		return
+	_bob_tween = create_tween()
+	_bob_tween.set_loops(-1)
+	_bob_tween.tween_property(banner, "scale", Vector2(1.02, 1.02), 0.5) \
+		.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_bob_tween.tween_property(banner, "scale", Vector2.ONE, 0.5) \
+		.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+
+
+func _kill_banner_tweens() -> void:
+	if _banner_tween:
+		_banner_tween.kill()
+		_banner_tween = null
+	if _bob_tween:
+		_bob_tween.kill()
+		_bob_tween = null
 
 
 ## Override the result headline (spectators get a neutral "BATTLE OVER").
+## Hidden while the splash art is up — it stays as the fallback headline.
 func set_result_text(text: String, col: Color) -> void:
 	result_label.text = text
 	result_label.add_theme_color_override("font_color", col)
